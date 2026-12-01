@@ -1,10 +1,8 @@
-
 name: Playwright Tests
 
 on:
   push:
     branches: [main, master]
-
   pull_request:
     branches: [main, master]
 
@@ -18,30 +16,53 @@ concurrency:
 env:
   GUI_BASE_URL: ${{ vars.GUI_BASE_URL }}
   API_BASE_URL: ${{ vars.API_BASE_URL }}
+  NODE_VERSION: 24
 
 jobs:
 
+  # ---------------------------------------------------------------
+  # Fail early: ha a célkörnyezet nem elérhető, ne égessünk perceket
+  # ---------------------------------------------------------------
+  preflight:
+    name: Environment health check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check required variables
+        run: |
+          : "${GUI_BASE_URL:?GUI_BASE_URL repository variable is not set}"
+          : "${API_BASE_URL:?API_BASE_URL repository variable is not set}"
+
+      - name: Check GUI is reachable
+        run: curl --fail --silent --show-error --location --retry 3 --retry-delay 5 --max-time 20 "$GUI_BASE_URL" -o /dev/null
+
+      - name: Check API is reachable
+        run: curl --silent --show-error --location --retry 3 --retry-delay 5 --max-time 20 -o /dev/null -w "API responded with HTTP %{http_code}\n" "$API_BASE_URL"
+
+  # ---------------------------------------------------------------
+  # API tesztek: nincs böngésző, nincs sharding, gyors
+  # ---------------------------------------------------------------
   api-tests:
     name: API Tests
+    needs: preflight
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v4 # éles repóban: commit SHA-ra pinelve + Dependabot
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Install Playwright browsers
-        run: npx playwright install --with-deps chromium
-
+      # Az api project csak a `request` fixture-t használja -> böngésző nem kell.
+      # Ha mégis kell (pl. globalSetup böngészős loginnal), vedd vissza az install lépést.
       - name: Run API tests
         run: npx playwright test --project=api
 
@@ -56,15 +77,20 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # ---------------------------------------------------------------
+  # GUI tesztek: böngésző x shard mátrix, blob reporterrel
+  # ---------------------------------------------------------------
   gui-tests:
-    name: GUI Tests
+    name: GUI ${{ matrix.browser }} (shard ${{ matrix.shard }}/4)
+    needs: preflight
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
 
     strategy:
       fail-fast: false
       matrix:
         browser: [chromium, firefox, webkit]
+        shard: [1, 2, 3, 4]
 
     steps:
       - name: Checkout repository
@@ -73,25 +99,108 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Install Playwright browser
+      - name: Get Playwright version
+        id: pw
+        run: echo "version=$(npx playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browsers
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-${{ runner.os }}-${{ steps.pw.outputs.version }}-${{ matrix.browser }}
+
+      # Cache miss: böngésző + rendszerfüggőségek
+      - name: Install Playwright browser (cache miss)
+        if: steps.pw-cache.outputs.cache-hit != 'true'
         run: npx playwright install --with-deps ${{ matrix.browser }}
 
-      - name: Run GUI tests
-        run: npx playwright test --project=${{ matrix.browser }}
+      # Cache hit: a böngésző megvan, de a rendszerfüggőségek nem
+      - name: Install Playwright system deps (cache hit)
+        if: steps.pw-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps ${{ matrix.browser }}
 
-      - name: Upload GUI test report
+      - name: Run GUI tests
+        run: >
+          npx playwright test
+          --project=${{ matrix.browser }}
+          --shard=${{ matrix.shard }}/4
+          --reporter=blob
+
+      - name: Upload blob report
         uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: gui-${{ matrix.browser }}-results
-          path: |
-            playwright-report/
-            test-results/
+          name: blob-report-${{ matrix.browser }}-${{ matrix.shard }}
+          path: blob-report/
+          retention-days: 1
+          if-no-files-found: ignore
+
+      # Trace-ek / screenshotok csak bukásnál (flaky + failed debughoz)
+      - name: Upload failure artifacts
+        uses: actions/upload-artifact@v4
+        if: ${{ failure() }}
+        with:
+          name: test-results-${{ matrix.browser }}-${{ matrix.shard }}
+          path: test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------
+  # Összevont riport minden shardból és böngészőből
+  # ---------------------------------------------------------------
+  merge-reports:
+    name: Merge GUI reports
+    needs: gui-tests
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download blob reports
+        uses: actions/download-artifact@v4
+        with:
+          path: all-blob-reports
+          pattern: blob-report-*
+          merge-multiple: true
+
+      - name: Merge into a single report
+        run: npx playwright merge-reports --reporter=html,github ./all-blob-reports
+
+      - name: Add summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "## Playwright GUI report"
+            echo ""
+            echo "Merged from 3 browsers x 4 shards. Download the **playwright-report-merged** artifact and open \`index.html\`."
+            echo ""
+            echo "Flaky tests are marked in the HTML report (retried and passed)."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload merged HTML report
+        uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: playwright-report-merged
+          path: playwright-report/
           retention-days: 7
           if-no-files-found: ignore
