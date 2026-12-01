@@ -1,0 +1,16 @@
+
+import { test, expect } from '@playwright/test';
+
+test.describe('Users API', () => {
+
+  test('GET - should retrieve a list of users', async ({ request }) => {
+    const response = await request.get(`/posts`);
+
+    expect(response.status()).toBe(200);
+    expect(response.ok()).toBeTruthy();
+
+    const responseBody = await response.json();
+
+  });
+  
+});
