@@ -5,7 +5,7 @@ export const validUser = {
   
 export const invalidUser = {
     username: 'standard_user',
-    password: 'wrongpw12332131321',
+    password: 'wrongpw123321341321',
   };
 
   export const lockedUser = {
