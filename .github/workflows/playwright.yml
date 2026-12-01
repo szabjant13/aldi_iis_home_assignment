@@ -1,3 +1,4 @@
+
 name: Playwright Tests
 
 on:
@@ -22,63 +23,47 @@ env:
 jobs:
 
   preflight:
-    name: Environment health check
-    runs-on: ubuntu-latest
+    name: Environment Health Check
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
+
     steps:
-      - name: Check required variables
+      - name: Validate environment variables
         run: |
-          : "${GUI_BASE_URL:?GUI_BASE_URL repository variable is not set}"
-          : "${API_BASE_URL:?API_BASE_URL repository variable is not set}"
+          : "${GUI_BASE_URL:?GUI_BASE_URL is missing}"
+          : "${API_BASE_URL:?API_BASE_URL is missing}"
 
-      - name: Check GUI is reachable
-        run: curl --fail --silent --show-error --location --retry 3 --retry-delay 5 --max-time 20 "$GUI_BASE_URL" -o /dev/null
+      - name: Check GUI availability
+        run: |
+          curl --fail --silent --show-error \
+            --location \
+            --retry 3 \
+            --retry-delay 5 \
+            --max-time 20 \
+            "$GUI_BASE_URL" \
+            -o /dev/null
 
-      - name: Check API is reachable
-        run: curl --silent --show-error --location --retry 3 --retry-delay 5 --max-time 20 -o /dev/null -w "API responded with HTTP %{http_code}\n" "$API_BASE_URL"
+      - name: Check API availability
+        run: |
+          curl --silent --show-error \
+            --location \
+            --retry 3 \
+            --retry-delay 5 \
+            --max-time 20 \
+            -o /dev/null \
+            -w "API HTTP status: %{http_code}\n" \
+            "$API_BASE_URL"
+
 
   api-tests:
     name: API Tests
     needs: preflight
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
 
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4 
+    container:
+      image: node:24-bookworm-slim
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Run API tests
-        run: npx playwright test --project=api
-
-      - name: Upload API test report
-        uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: api-test-results
-          path: |
-            playwright-report/
-            test-results/
-          retention-days: 7
-          if-no-files-found: ignore
-
-  gui-tests:
-    name: GUI ${{ matrix.browser }}
-    needs: preflight
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        browser: [chromium, firefox, webkit]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -92,33 +77,61 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Get Playwright version
-        id: pw
-        run: echo "version=$(npx playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      - name: Run API tests
+        run: npx playwright test --project=api
 
-      - name: Cache Playwright browsers
-        id: pw-cache
-        uses: actions/cache@v4
+      - name: Upload API artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
         with:
-          path: ~/.cache/ms-playwright
-          key: pw-${{ runner.os }}-${{ steps.pw.outputs.version }}-${{ matrix.browser }}
+          name: api-test-results
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
+          if-no-files-found: ignore
 
-      - name: Install Playwright browser (cache miss)
-        if: steps.pw-cache.outputs.cache-hit != 'true'
-        run: npx playwright install --with-deps ${{ matrix.browser }}
 
-      - name: Install Playwright system deps (cache hit)
-        if: steps.pw-cache.outputs.cache-hit == 'true'
-        run: npx playwright install-deps ${{ matrix.browser }}
+  gui-tests:
+    name: GUI - ${{ matrix.browser }}
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.1-noble
+      options: --ipc=host
+
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify Playwright version
+        run: |
+          npx playwright --version
 
       - name: Run GUI tests
         run: npx playwright test --project=${{ matrix.browser }}
-        
-      - name: Upload test report
+
+      - name: Upload GUI artifacts
         uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
+        if: always()
         with:
-          name: playwright-report-${{ matrix.browser }}
+          name: gui-results-${{ matrix.browser }}
           path: |
             playwright-report/
             test-results/
