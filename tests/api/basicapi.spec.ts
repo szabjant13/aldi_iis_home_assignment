@@ -1,7 +1,7 @@
 
 import { test, expect } from '@playwright/test';
 
-test.describe('Users API', () => {
+test.describe('Basic API test to validate the CI/CD pipeline', () => {
 
   test('GET - should retrieve a list of users', async ({ request }) => {
     const response = await request.get(`/posts`);
