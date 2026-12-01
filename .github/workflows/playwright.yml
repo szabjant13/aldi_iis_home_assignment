@@ -1,4 +1,3 @@
-
 name: Playwright Tests
 
 on:
@@ -101,6 +100,11 @@ jobs:
     container:
       image: mcr.microsoft.com/playwright:v1.65.1-noble
       options: --ipc=host
+
+    # Firefox nem indul el, ha a $HOME nem a futtató felhasználóé
+    # (a GitHub Actions konténerben alapból /github/home, ami a pwuser-é).
+    env:
+      HOME: /root
 
     strategy:
       fail-fast: false
