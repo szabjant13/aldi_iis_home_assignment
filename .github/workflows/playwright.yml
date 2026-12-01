@@ -20,9 +20,6 @@ env:
 
 jobs:
 
-  # ---------------------------------------------------------------
-  # Fail early: ha a célkörnyezet nem elérhető, ne égessünk perceket
-  # ---------------------------------------------------------------
   preflight:
     name: Environment health check
     runs-on: ubuntu-latest
@@ -39,9 +36,6 @@ jobs:
       - name: Check API is reachable
         run: curl --silent --show-error --location --retry 3 --retry-delay 5 --max-time 20 -o /dev/null -w "API responded with HTTP %{http_code}\n" "$API_BASE_URL"
 
-  # ---------------------------------------------------------------
-  # API tesztek: nincs böngésző, gyors
-  # ---------------------------------------------------------------
   api-tests:
     name: API Tests
     needs: preflight
@@ -50,7 +44,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4 # éles repóban: commit SHA-ra pinelve + Dependabot
+        uses: actions/checkout@v4 
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -61,8 +55,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Az api project csak a `request` fixture-t használja -> böngésző nem kell.
-      # Ha mégis kell (pl. globalSetup böngészős loginnal), vedd vissza az install lépést.
       - name: Run API tests
         run: npx playwright test --project=api
 
@@ -77,20 +69,15 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # ---------------------------------------------------------------
-  # GUI tesztek: böngészőnként egy job, sharding nélkül
-  # ---------------------------------------------------------------
   gui-tests:
     name: GUI ${{ matrix.browser }}
     needs: preflight
     runs-on: ubuntu-latest
     timeout-minutes: 30
-
     strategy:
       fail-fast: false
       matrix:
         browser: [chromium, firefox, webkit]
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -115,20 +102,17 @@ jobs:
           path: ~/.cache/ms-playwright
           key: pw-${{ runner.os }}-${{ steps.pw.outputs.version }}-${{ matrix.browser }}
 
-      # Cache miss: böngésző + rendszerfüggőségek
       - name: Install Playwright browser (cache miss)
         if: steps.pw-cache.outputs.cache-hit != 'true'
         run: npx playwright install --with-deps ${{ matrix.browser }}
 
-      # Cache hit: a böngésző megvan, de a rendszerfüggőségek nem
       - name: Install Playwright system deps (cache hit)
         if: steps.pw-cache.outputs.cache-hit == 'true'
         run: npx playwright install-deps ${{ matrix.browser }}
 
       - name: Run GUI tests
         run: npx playwright test --project=${{ matrix.browser }}
-
-      # HTML riport + trace/screenshot a bukások debugolásához
+        
       - name: Upload test report
         uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
